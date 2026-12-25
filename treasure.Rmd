@@ -1,0 +1,190 @@
+---
+title: "TidyTuesday: Reported Treasure Finds"
+author: "Nandita"
+date: "2026-12-23"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.width = 8, fig.height = 5)
+
+library(tidyverse)
+library(broom)
+library(knitr)
+
+theme_set(theme_minimal(base_size = 12))
+```
+
+This week's [TidyTuesday](https://github.com/rfordatascience/tidytuesday/tree/main/data/2026/2026-12-22) data covers reported treasure finds in England, Wales and Northern Ireland. I look at three questions:
+
+1. How have finds changed in each country since 2012?
+2. Which areas are behind the growth?
+3. Did finds increase when the legal definition of treasure was widened in 2003?
+
+## Data
+
+```{r load}
+treasure_raw <- read_csv("https://raw.githubusercontent.com/rfordatascience/tidytuesday/main/data/2026/2026-12-22/treasure.csv")
+```
+
+- There is no data for 2009-2011, and 2025 is provisional. I use 2012-2024 for recent trends and 1998-2008 for the 2003 law change.
+- Some area names overlap, such as "Durham" and "Durham and Darlington". The check below shows they are never both above zero in the same year, so finds are not double counted.
+
+```{r overlap-check}
+treasure_raw %>%
+  filter(Area %in% c("Durham", "Durham and Darlington",
+                     "Berkshire", "Berkshire & Reading",
+                     "Lincolnshire, North", "Lincolnshire, North and North East")) %>%
+  select(Area, Year, n) %>%
+  pivot_wider(names_from = Area, values_from = n) %>%
+  kable()
+
+treasure <- treasure_raw %>%
+  filter(Year %in% 2012:2024)
+```
+
+## Which areas have the most finds?
+
+```{r top-areas}
+treasure_raw %>%
+  group_by(Area) %>%
+  summarise(total_finds = sum(n)) %>%
+  slice_max(total_finds, n = 10) %>%
+  kable()
+```
+
+Norfolk has the most reported finds across all available years, much ahead of Suffolk.
+
+## How have finds changed in each country?
+
+```{r country-trends, fig.height=7}
+country_year <- treasure %>%
+  group_by(Country, Year) %>%
+  summarise(total = sum(n), .groups = "drop")
+
+ggplot(country_year, aes(Year, total)) +
+  geom_line(colour = "#1F6F8B", linewidth = 0.9) +
+  facet_wrap(~Country, scales = "free_y", ncol = 1) +
+  scale_x_continuous(breaks = seq(2012, 2024, 2)) +
+  labs(title = "Reported treasure finds by country, 2012-2024",
+       subtitle = "Each panel has its own y-axis scale",
+       x = NULL, y = "Total finds")
+```
+
+Finds dropped in all three countries in 2020. Wales recovered in 2021, while England and Northern Ireland did not pick up until 2022. Northern Ireland has very few finds each year, so I leave it out of the next section.
+
+## Which areas are behind the growth?
+
+The share of each country's finds that comes from its top two areas: Norfolk and Suffolk in England, and Powys and the Vale of Glamorgan in Wales.
+
+```{r top2-share}
+top2 <- treasure %>%
+  filter(Country != "Northern Ireland", Area != "Unknown") %>%
+  group_by(Country, Area) %>%
+  summarise(total = sum(n), .groups = "drop") %>%
+  group_by(Country) %>%
+  slice_max(total, n = 2, with_ties = FALSE)
+
+treasure %>%
+  filter(Country != "Northern Ireland") %>%
+  group_by(Country, Year) %>%
+  summarise(share = 100 * sum(n[Area %in% top2$Area]) / sum(n),
+            .groups = "drop") %>%
+  ggplot(aes(Year, share, colour = Country)) +
+  geom_line(linewidth = 1) +
+  scale_x_continuous(breaks = seq(2012, 2024, 2)) +
+  scale_colour_manual(values = c("England" = "#1F6F8B", "Wales" = "#C8553D")) +
+  labs(title = "Share of national finds from the top two areas",
+       x = NULL, y = "% of national finds", colour = NULL)
+```
+
+The top two areas' share has fallen in England and risen in Wales. The Welsh line is jumpier because its yearly counts are small.
+
+I compare each area's average yearly finds in 2012-14 with 2022-24. Using three-year averages stops one unusual year from driving the result.
+
+```{r growth, fig.height=6}
+growth <- treasure %>%
+  filter(Country != "Northern Ireland") %>%
+  group_by(Country, Area) %>%
+  summarise(start = mean(n[Year <= 2014]),
+            end = mean(n[Year >= 2022]),
+            change = end - start,
+            .groups = "drop") %>%
+  group_by(Country) %>%
+  mutate(share = 100 * change / sum(change)) %>%
+  ungroup()
+
+top_growth <- growth %>%
+  filter(Area != "Unknown") %>%
+  group_by(Country) %>%
+  slice_max(change, n = 5, with_ties = FALSE) %>%
+  ungroup()
+
+ggplot(top_growth, aes(change, fct_reorder(Area, change))) +
+  geom_col(fill = "#1F6F8B") +
+  facet_wrap(~Country, scales = "free", ncol = 1) +
+  labs(title = "Which areas drove the growth?",
+       subtitle = "Change in average finds per year, 2012-14 vs 2022-24",
+       x = "Extra finds per year", y = NULL)
+```
+
+```{r growth-table}
+top_growth %>%
+  select(Country, Area, change, share) %>%
+  kable(digits = 1,
+        col.names = c("Country", "Area", "Extra finds per year", "% of country's net growth"))
+```
+
+```{r growth-numbers, include=FALSE}
+england_share <- sum(growth$share[growth$Area %in% c("Hampshire", "Wiltshire and Swindon")])
+wales_share <- sum(growth$share[growth$Area %in% c("Powys", "The Vale of Glamorgan")])
+```
+
+- **England:** Norfolk and Suffolk contributed little to the growth. The largest increases came from two neighbouring areas, Hampshire and Wiltshire and Swindon, which together account for about `r round(england_share)`% of it.
+- **Wales:** Powys and the Vale of Glamorgan were the two largest contributors, together accounting for about `r round(wales_share)`% of the growth.
+
+## Did finds increase after the 2003 law change?
+
+In 2003, the legal definition of treasure was widened to include prehistoric base-metal hoards and prehistoric objects containing any precious metal. I use an interrupted time series model to see whether finds changed at that point.
+
+```{r law-model}
+law_data <- treasure_raw %>%
+  filter(Year <= 2008) %>%
+  group_by(Year) %>%
+  summarise(total = sum(n)) %>%
+  mutate(time = Year - 2003,
+         post = if_else(Year >= 2003, 1, 0))
+
+model_law <- lm(total ~ time * post, data = law_data)
+
+tidy(model_law, conf.int = TRUE) %>%
+  kable(digits = 3)
+```
+
+```{r law-numbers, include=FALSE}
+b <- coef(model_law)
+```
+
+- **Before 2003** (`time`): finds were fairly flat, rising by about `r round(b["time"], 1)` per year.
+- **Expected in 2003** (`(Intercept)`): about `r round(b["(Intercept)"])` finds if the earlier trend had continued.
+- **Jump in 2003** (`post`): about `r round(b["post"])` more finds than expected.
+- **After 2003** (`time` + `time:post`): finds rose by about `r round(b["time"] + b["time:post"])` per year, which is `r round(b["time:post"])` more per year than before.
+
+```{r law-plot}
+law_data %>%
+  mutate(fitted = predict(model_law)) %>%
+  ggplot(aes(Year, total)) +
+  geom_point(size = 2) +
+  geom_line(aes(y = fitted, group = post), colour = "#1F6F8B", linewidth = 0.9) +
+  geom_vline(xintercept = 2002.5, linetype = "dashed") +
+  scale_x_continuous(breaks = seq(1998, 2008, 2)) +
+  labs(title = "Reported treasure finds jumped in 2003",
+       subtitle = "Dashed line = legal definition of treasure widened",
+       x = NULL, y = "Total finds")
+```
+
+The timing fits the law change, but this does not prove the law caused the increase. The scheme for recording finds was also expanding around then, which may help explain why finds kept climbing after the initial jump.
+
+## Source
+
+Data curated by Nicola Rennie for [TidyTuesday, 22 December 2026](https://github.com/rfordatascience/tidytuesday/tree/main/data/2026/2026-12-22).
