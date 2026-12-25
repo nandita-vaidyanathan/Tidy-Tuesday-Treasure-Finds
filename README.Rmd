@@ -1,0 +1,161 @@
+---
+title: "Treasure"
+author: "Nandita"
+date: "2026-12-23"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+# Using R
+# Option 2: Read directly from GitHub
+
+treasure_raw <- readr::read_csv('https://raw.githubusercontent.com/rfordatascience/tidytuesday/main/data/2026/2026-12-22/treasure.csv')
+
+
+## visualize it on the map like a heatmap
+## is there a relationship between year and number of finds
+## linear regression to identify which areas are increasing and which are decreasing
+## compare norfolk with the national avg 
+```
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(tidyverse)
+
+treasure_raw %>%
+  count(Country, sort = T)
+
+## check to see if overlapping area names don't have same data
+treasure_raw %>%
+  filter(Area %in% c("Durham", "Durham and Darlington",
+                     "Berkshire", "Berkshire & Reading",
+                     "Lincolnshire, North", "Lincolnshire, North and North East")) %>%
+  select(Area, Year, n) %>%
+  pivot_wider(names_from = Area, values_from = n) %>%
+  print(n = 25)
+
+# they don't have overlapping data because when one has data, the other is filled in with zero.
+
+# which area has the most number of treasure finds?
+treasure_raw%>%
+  group_by(Area)%>%
+  summarise(total_treasure = sum(n, na.rm = TRUE))%>%
+  slice_max(total_treasure, n = 10)
+
+# Norfolk has the highest number of treasure finds
+
+library(broom)
+
+# keep only data from 2012 - 2024 as there is missing data for 2009-2011
+treasure <- treasure_raw%>%
+  filter(Year %in%  2012:2024)
+
+# View country-wise trends in treasure finds from 2012-2024
+country_year <- treasure%>%
+  group_by(Country, Year)%>%
+  summarise(total = sum(n), .groups = "drop")
+
+ggplot(country_year, aes(Year, total))+
+    geom_line()+
+    facet_wrap(~Country, scales = "free_y", ncol = 1) +
+  scale_x_continuous(breaks = seq(2012, 2024, 2))+
+  labs(title = "Reported Treasure finds by Country (2012 - 2024)",
+       x = NULL, y = "Total finds")
+```
+There was a drop in 2020 across all three countries but Wales had a faster come back in 2021 compared to England and Northern Ireland.
+
+```{r}
+# top 2 areas by country
+top2 <- treasure %>%
+  group_by(Country, Area) %>%
+  summarise(total = sum(n), .groups = "drop") %>%
+  group_by(Country) %>%
+  slice_max(total, n = 2, with_ties = FALSE)
+
+plot_data <- treasure %>%
+  mutate(group = if_else(Area %in% top2$Area, Area, "Others")) %>%
+  group_by(Country, Year, group) %>%
+  summarise(n = sum(n), .groups = "drop")
+
+plot_data %>%
+  filter(Country != "Northern Ireland") %>%
+  group_by(Country, Year) %>%
+  summarise(share = 100 * sum(n[group != "Others"]) / sum(n)) %>%
+  ggplot(aes(Year, share, colour = Country)) +
+  geom_line(linewidth = 1) +
+  scale_x_continuous(breaks = seq(2012, 2024, 2)) +
+  labs(title = "Share of National Treasure finds from the top 2 areas",
+       x = NULL, y = "% of National Finds", colour = NULL)
+```
+In Wales, the top 2 areas with treasure finds - The Vale of Glamorgan and Powys, drive majority of the growth in national finds. Whereas, in England, Norfolk and Suffolk, there is a decline in their share treasure finds, with majority of the nation's growth coming from other areas.
+
+```{r}
+# Areas contributing to the growth
+growth <- treasure %>%
+  filter(Country != "Northern Ireland"
+        ) %>%
+  group_by(Country, Area) %>%
+  summarise(start = mean(n[Year <= 2014]),
+            end = mean(n[Year >= 2022]),
+            change = end - start,
+            .groups = "drop")
+
+top_growth <- growth %>%
+  group_by(Country) %>%
+  slice_max(change, n = 5, with_ties = FALSE) %>%
+  ungroup()
+
+ggplot(top_growth, aes(change, fct_reorder(Area, change))) +
+  geom_col(fill = "#1F6F8B") +
+  facet_wrap(~Country, scales = "free", ncol = 1) +
+  labs(title = "Which areas drove the growth?",
+       subtitle = "Average finds per year, 2012-14 vs 2022-24",
+       x = "Extra finds per year", y = NULL)
+```
+
+
+```{r}
+change_share <- treasure %>%
+  filter(Country != "Northern Ireland"
+        ) %>%
+  group_by(Country, Area) %>%
+  summarise(change = mean(n[Year >= 2022]) - mean(n[Year <= 2014]),
+            .groups = "drop_last") %>%
+  mutate(share = 100 * change / sum(change))%>%
+  slice_max(change, n = 5)
+
+```
+
+England's two highest-count areas, Norfolk and Suffolk, contributed little to its growth in reported finds, which came mostly from other areas, with Hampshire and Wiltshire and Swindown, contributing to 30% of the growth. In Wales, Powys and the Vale of Glamorgan were the two largest contributors, together accounting for around 40% of the increase.
+
+In 2003, England, Wales and Northern Ireland expanded the definition of treasure to include prehistoric base-metal hoards and prehistoric objects with any precious metal content to account for valuable archeological collections that were sold privately. Did the number of treasure finds increase during that period?
+
+```{r}
+yearly <- treasure_raw%>%
+            group_by(Year)%>%
+            summarise(total = sum(n), .groups = "drop")
+
+lawdata <- yearly %>%
+            filter(Year <= 2008) %>%
+            mutate(Time = Year - 2003,
+                   post = if_else(Year >= 2003, 1, 0))
+
+model_law <- lm(total ~ Time * post, data = lawdata)%>%
+              summary(model_law)%>%
+              tidy()
+
+```
+Using a interrupted time series model we model whether it had an impact on the number of treasure finds. In the model Time is the yearly trend in finds before 2003, Post is the immediate jump in 2003, and Time*Post is what is trend afterwards. This tells us that 242 finds were expected in 2003 without the law change and prior to the law change, the average number of finds were 5.6 per year. During 2003, there was an immediate jump of 190 finds and subsequently treasure finds increased by 74 finds per year.
+
+```{r}
+lawdata %>%
+  mutate(fitted = predict(model_law)) %>%
+  ggplot(aes(Year, total)) +
+  geom_point() +
+  geom_line(aes(y = fitted, group = post)) +
+  geom_vline(xintercept = 2002.5, linetype = "dashed") +
+  labs(x = NULL, y = "Total finds")+scale_x_continuous(breaks = seq(1998, 2008, 2)) +
+  labs(title = "Reported treasure finds jumped in 2003",
+       subtitle = "Dashed line = legal definition of treasure widened",
+       x = NULL, y = "Total finds")
